@@ -8,6 +8,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="TripLedger" />
   <meta name="mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <title>TripLedger Pro — Revived Calculator</title>
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -87,7 +89,7 @@
         </div>
       </div>
       <div class="flex items-center gap-1.5">
-        <button onclick="openInstallModal()" title="Download & Install App"
+        <button id="btn-header-install" onclick="handleHeaderInstallClick()" title="Download & Install App"
           class="px-2.5 py-2 rounded-xl bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-orange-400 transition active:scale-95 flex items-center gap-1 text-[11px] font-semibold">
           <i data-lucide="download" class="w-4 h-4"></i>
           <span class="hidden xs:inline">App</span>
@@ -445,7 +447,7 @@
 
         <!-- Download Standalone Offline File -->
         <button onclick="downloadStandaloneApp()" class="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-semibold transition flex items-center justify-center gap-1.5">
-          <i data-lucide="file-down" class="w-4 h-4 text-orange-400"></i> Download Offline App (.html)
+          <i data-lucide="file-down" class="w-4 h-4 text-orange-400"></i> Export HTML backup
         </button>
       </div>
     </div>
@@ -649,7 +651,42 @@
     // =========================================================================
     let deferredInstallPrompt = null;
 
+    function registerServiceWorker() {
+      // Only register on http/https origins so file:// and local sandbox previews never break
+      if (!('serviceWorker' in navigator)) return;
+      if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+        return;
+      }
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js', { scope: '/' })
+          .then((reg) => {
+            // Handle updates cleanly
+            reg.addEventListener('updatefound', () => {
+              const newWorker = reg.installing;
+              if (!newWorker) return;
+              newWorker.addEventListener('statechange', () => {
+                if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                  showToast('Update available — reloading...', 'info');
+                  newWorker.postMessage({ type: 'SKIP_WAITING' });
+                }
+              });
+            });
+          })
+          .catch((err) => console.warn('[PWA] Service worker registration skipped:', err));
+
+        let refreshing = false;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (refreshing) return;
+          refreshing = true;
+          window.location.reload();
+        });
+      });
+    }
+
     function injectPwaManifest() {
+      // Keep existing <link rel="manifest" href="/manifest.webmanifest"> on hosted HTTPS origins.
+      // Only fall back to an inline blob manifest when running in a local/preview context.
+      if (location.protocol === 'https:' || location.hostname === 'localhost') return;
       try {
         const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="44" fill="#f97316"/><rect x="48" y="34" width="96" height="124" rx="16" fill="none" stroke="#ffffff" stroke-width="12"/><rect x="64" y="52" width="64" height="24" rx="6" fill="#ffffff"/><circle cx="72" cy="98" r="7" fill="#ffffff"/><circle cx="96" cy="98" r="7" fill="#ffffff"/><circle cx="120" cy="98" r="7" fill="#ffffff"/><circle cx="72" cy="122" r="7" fill="#ffffff"/><circle cx="96" cy="122" r="7" fill="#ffffff"/><circle cx="120" cy="122" r="7" fill="#ffffff"/></svg>`;
         const iconUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(iconSvg);
@@ -665,16 +702,14 @@
           start_url: '.',
           display: 'standalone',
           background_color: '#0f172a',
-          theme_color: '#f97316',
+          theme_color: '#0f172a',
           icons: [{ src: iconUrl, sizes: '192x192', type: 'image/svg+xml', purpose: 'any maskable' }]
         };
         const blob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
-        const link = document.createElement('link');
-        link.rel = 'manifest';
-        link.href = URL.createObjectURL(blob);
-        document.head.appendChild(link);
+        const existing = document.querySelector('link[rel="manifest"]');
+        if (existing) existing.href = URL.createObjectURL(blob);
       } catch (e) {
-        console.warn('Manifest setup skipped:', e);
+        console.warn('Manifest fallback skipped:', e);
       }
     }
 
@@ -685,20 +720,40 @@
       if (btn) btn.classList.remove('hidden');
     });
 
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      const btn = document.getElementById('btn-pwa-install');
+      if (btn) btn.classList.add('hidden');
+      showToast('TripLedger Pro installed as an app!', 'success');
+    });
+
+    function handleHeaderInstallClick() {
+      // Trigger native install prompt directly when available
+      if (deferredInstallPrompt) {
+        triggerPwaInstall();
+      } else {
+        openInstallModal();
+      }
+    }
+
     function openInstallModal() {
       document.getElementById('modal-install').classList.remove('hidden');
       lucide.createIcons();
     }
 
     async function triggerPwaInstall() {
-      if (!deferredInstallPrompt) return;
+      if (!deferredInstallPrompt) {
+        openInstallModal();
+        return;
+      }
       deferredInstallPrompt.prompt();
       const choice = await deferredInstallPrompt.userChoice;
       if (choice && choice.outcome === 'accepted') {
         showToast('Installed TripLedger Pro!', 'success');
       }
       deferredInstallPrompt = null;
-      document.getElementById('btn-pwa-install').classList.add('hidden');
+      const btn = document.getElementById('btn-pwa-install');
+      if (btn) btn.classList.add('hidden');
       closeModal('modal-install');
     }
 
@@ -1234,6 +1289,7 @@
     // INITIALIZATION
     // =========================================================================
     window.addEventListener('DOMContentLoaded', () => {
+      registerServiceWorker();
       injectPwaManifest();
       document.getElementById('led-date').value = new Date().toISOString().split('T')[0];
       renderTenantSelector();
